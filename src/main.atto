@@ -1,0 +1,100 @@
+define class Signal as
+  let int value = 0;
+  let int revision = 0;
+  let bool inBatch = false;
+  let int pending = 0;
+
+  pub fnc begin_batch(): bool {
+    if self.inBatch; do
+      return false;
+    fi
+    self.pending = self.value;
+    self.inBatch = true;
+    return true;
+  }
+
+  pub fnc set(int nextValue): void {
+    if self.inBatch; do
+      self.pending = nextValue;
+    elif self.value != nextValue; do
+      self.revision = self.revision + 1;
+      self.value = nextValue;
+    fi
+  }
+
+  pub fnc commit(): bool {
+    if !self.inBatch; do
+      return false;
+    fi
+    self.inBatch = false;
+    self.set(self.pending);
+    return true;
+  }
+
+  pub fnc version(): int {
+    return self.revision;
+  }
+
+  pub fnc current(): int {
+    return self.value;
+  }
+end
+
+define class Subscriber as
+  let int seen = -1;
+  let int rendered = 0;
+  let int updates = 0;
+  let bool attached = true;
+
+  pub fnc observe(int version, int value): bool {
+    if !self.attached || version <= self.seen; do
+      return false;
+    fi
+    self.seen = version;
+    self.rendered = value;
+    self.updates = self.updates + 1;
+    return true;
+  }
+
+  pub fnc detach(): void {
+    self.attached = false;
+  }
+
+  pub fnc age(): int {
+    return self.updates;
+  }
+
+  pub fnc value(): int {
+    return self.rendered;
+  }
+end
+
+fnc exercise(): void {
+  let mut Signal source = new Signal();
+  let mut Subscriber first = new Subscriber();
+  let mut Subscriber second = new Subscriber();
+  check(first.observe(source.version(), source.current()) && second.observe(source.version(), source.current()), "initial snapshot");
+  check(source.begin_batch() && !source.begin_batch(), "open one batch");
+  source.set(40);
+  source.set(42);
+  check(!first.observe(source.version(), source.current()) && source.current() == 0, "batch hides intermediate values");
+  check(source.commit() && !source.commit(), "commit once");
+  check(first.observe(source.version(), source.current()) && first.value() == 42 && first.age() == 2, "one coalesced update");
+  second.detach();
+  source.set(42);
+  check(!first.observe(source.version(), source.current()), "identical value does not publish");
+  source.set(7);
+  check(first.observe(source.version(), source.current()) && first.value() == 7, "active subscriber receives next update");
+  check(!second.observe(source.version(), source.current()) && second.age() == 1, "detached subscriber stops receiving updates");
+}
+
+fnc check(bool condition, String scenario): void {
+  if !condition; do
+    rt fail(scenario);
+  fi
+}
+
+pub fnc main(): void {
+  exercise();
+  stdio.stdout.println("PASS reactive-signals");
+}
