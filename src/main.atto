@@ -94,7 +94,87 @@ fnc check(bool condition, String scenario): void {
   fi
 }
 
+// Serialized fixed diamond: root -> left/right -> sink.
+// Only the committed root and its two derived values are observable.
+define class Diamond as
+  let int root = 0;
+  let int left = 1;
+  let int right = 2;
+  let int sink = 3;
+  let int pending = 0;
+  let bool batching = false;
+  let int revision = 0;
+  pub fnc begin_batch(): bool {
+    if self.batching; do return false; fi
+    self.pending = self.root;
+    self.batching = true;
+    return true;
+  }
+  pub fnc stage(int next): bool {
+    if !self.batching || next < -1000 || next > 1000; do return false; fi
+    self.pending = next;
+    return true;
+  }
+  pub fnc commit(): bool {
+    if !self.batching; do return false; fi
+    self.batching = false;
+    if self.pending != self.root; do
+      self.root = self.pending;
+      self.left = self.root + 1;
+      self.right = self.root * 2 + 2;
+      self.sink = self.left + self.right;
+      self.revision = self.revision + 1;
+    fi
+    return true;
+  }
+  pub fnc abort(): bool {
+    if !self.batching; do return false; fi
+    self.batching = false;
+    return true;
+  }
+  pub fnc current(): int { return self.root; }
+  pub fnc value(): int { return self.sink; }
+  pub fnc version(): int { return self.revision; }
+  pub fnc consistent(): bool {
+    return self.left == self.root + 1 && self.right == self.root * 2 + 2 && self.sink == self.left + self.right;
+  }
+end
+fnc exercise_diamond(): void {
+  let int old = -3;
+  let int cases = 0;
+  while old <= 3; do
+    let int middle = -3;
+    while middle <= 3; do
+      let int last = -3;
+      while last <= 3; do
+        let mut Diamond graph = new Diamond();
+        check(graph.begin_batch() && graph.stage(old) && graph.commit(), "seed snapshot");
+        val revision = graph.version();
+        check(graph.begin_batch() && !graph.begin_batch(), "nested batch denied");
+        check(graph.stage(middle) && graph.stage(last), "coalesced stages");
+        check(!graph.stage(1001), "invalid stage atomic");
+        check(graph.current() == old && graph.value() == old*3+3 && graph.version() == revision && graph.consistent(), "hidden pending");
+        check(graph.commit() && !graph.commit(), "one commit");
+        check(graph.current() == last && graph.value() == last*3+3 && graph.consistent(), "glitch-free committed projection");
+        if last == old; do
+          check(graph.version() == revision, "no-op revision");
+        else
+          check(graph.version() == revision+1, "one revision");
+        fi
+        check(graph.begin_batch() && graph.stage(middle) && graph.abort(), "abort");
+        check(graph.current() == last && graph.value() == last*3+3 && graph.consistent(), "abort retains snapshot");
+        cases = cases+1;
+        last = last+1;
+      done
+      middle = middle+1;
+    done
+    old = old+1;
+  done
+  check(cases == 343, "diamond enumeration");
+}
+
 pub fnc main(): void {
   exercise();
+  exercise_diamond();
   stdio.stdout.println("PASS reactive-signals");
 }
